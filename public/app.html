@@ -179,6 +179,7 @@ tbody tr:hover{background:var(--sunk)}
 .kmeta .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
 .kmeta b{font-weight:600;font-size:14px;font-variant-numeric:tabular-nums}
 .savestate{font-size:12px;color:var(--muted)}
+.savestate-fout{color:#fff;background:var(--late,#c0392b);font-weight:600;padding:2px 8px;border-radius:6px}
 .detail{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:24px;align-items:start}
 @media (max-width:960px){.detail{grid-template-columns:minmax(0,1fr)}.detail aside{order:-1}}
 [hidden]{display:none!important}
@@ -1415,6 +1416,16 @@ function vlSectieToggle(k,vragen){
   return `<div class="sec" style="background:var(--sunk);border-radius:8px;padding:12px 14px;margin:0 0 16px"><div class="label" style="margin-bottom:8px">Onderdelen tonen voor deze klant</div><div style="display:grid;gap:7px">${koppen.map(q=>`<label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" data-vlsec="${esc(q.id)}" ${verb.has(q.id)?'':'checked'}><span>${esc(q.label)}</span></label>`).join('')}</div><p class="hint" style="margin:8px 0 0">Vinkje uit = dit onderdeel en z'n vragen verschijnen niet in het dossier van deze klant.</p></div>`;
 }
 document.addEventListener('change',e=>{const el=e.target;if(!el.dataset||el.dataset.vlsec===undefined||!work)return;const id=el.dataset.vlsec;const set=new Set(work.vlVerborgen||[]);if(el.checked)set.delete(id);else set.add(id);work.vlVerborgen=[...set];queue('vlVerborgen');flushSave();renderVragenlijstTab()});
+// Geüploade bestanden bij een "bestand"-vraag: afbeeldingen als klikbaar voorbeeld (opent groot), andere als downloadknop.
+function vlBestandHtml(files){
+  const isImg=n=>/\.(png|jpe?g|jfif|webp|gif|bmp|svg|avif|heic)$/i.test(n||'');
+  return `<div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:4px">`+files.map(f=>{
+    const url='/_blob/'+esc(f.id);const naam=esc(f.naam||'bestand');
+    return isImg(f.naam)
+      ? `<a href="${url}" data-mblb="${url}" data-mbnaam="${naam}" target="_blank" rel="noopener" title="${naam}" style="display:block;width:120px;border:1px solid var(--line);border-radius:8px;overflow:hidden;text-decoration:none;cursor:zoom-in"><img src="${url}" alt="${naam}" loading="lazy" style="width:100%;height:90px;object-fit:cover;display:block"><span style="display:block;padding:4px 6px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${naam}</span></a>`
+      : `<a class="btn small" href="${url}" target="_blank" rel="noopener">📄 ${naam}</a>`;
+  }).join('')+`</div>`;
+}
 function renderVragenlijstTab(){
   const box=$('#tab-vragenlijst');if(!box||!work)return;const k=work;const v=k.vragenlijst;
   let vragen=(cfg.vragenlijsten[k.type]||cfg.vragenlijsten.Ander||[]).map(migreerVraag);
@@ -1434,8 +1445,10 @@ function renderVragenlijstTab(){
     <p class="hint" style="margin-top:8px">${filled} van ${beantwoordbaar.length} vragen beantwoord.</p>
     <dl style="display:grid;gap:14px;margin:16px 0 0">${vragen.map(q=>{
       if(q.type==='kop')return `<div style="grid-column:1/-1;margin-top:8px"><strong style="color:var(--accent)">${esc(q.label)}</strong></div>`;
-      const val=antVal(q);
-      return `<div><dt class="label" style="margin-bottom:3px">${esc(q.label)}</dt><dd style="margin:0;white-space:pre-wrap">${val?esc(val):'<span class="hint">—</span>'}</dd></div>`;
+      let inner;
+      if(q.type==='bestand'){const a=ant[q.id]!==undefined?ant[q.id]:ant[q.label];const files=Array.isArray(a)?a.filter(f=>f&&f.id):[];inner=files.length?vlBestandHtml(files):'<span class="hint">—</span>';}
+      else{const val=antVal(q);inner=val?esc(val):'<span class="hint">—</span>';}
+      return `<div><dt class="label" style="margin-bottom:3px">${esc(q.label)}</dt><dd style="margin:0;white-space:pre-wrap">${inner}</dd></div>`;
     }).join('')}</dl></section>`;
 }
 async function klantPost(pad,body){const r=await fetch('/api/klant/'+encodeURIComponent(work.id)+pad,{method:body===null?'DELETE':'POST',headers:{'Content-Type':'application/json'},body:body===null?undefined:JSON.stringify(body||{}),credentials:'same-origin'});let j={};try{j=await r.json()}catch(e){}if(!r.ok)throw new Error(j.error||'Mislukt');return j}
@@ -1535,12 +1548,21 @@ document.addEventListener('dragleave',e=>{const d=e.target.closest('.ow-drop');i
 document.addEventListener('drop',e=>{const d=e.target.closest('.ow-drop');if(!d||!work)return;e.preventDefault();d.classList.remove('drag');owUpload(e.dataTransfer.files,d.dataset.owdrop)});
 
 /* ---------- saving ---------- */
-function setSave(t){const el=$('#savestate');if(el)el.textContent=t}
+let saveFailed=false;
+function setSave(t,fout){const el=$('#savestate');if(el){el.textContent=t;el.classList.toggle('savestate-fout',!!fout)}}
 function queue(top){pendingTop[top]=true;clearTimeout(saveTimer);setSave('Opslaan…');saveTimer=setTimeout(flushSave,700)}
-function flushSave(){clearTimeout(saveTimer);saveTimer=null;const keys=Object.keys(pendingTop);if(!keys.length||!work||!db)return;pendingTop={};
+function flushSave(opts){opts=opts||{};clearTimeout(saveTimer);saveTimer=null;const keys=Object.keys(pendingTop);if(!keys.length||!work||!db)return;
   const id=work.id;const patch={bijgewerkt:new Date().toISOString()};work.bijgewerkt=patch.bijgewerkt;keys.forEach(k=>patch[k]=clone({v:work[k]}).v??'');
+  pendingTop={};
   const full=keys.some(k=>['faseDatums','planOverride'].includes(k));const whole=full?Object.assign(clone(work),patch):null;if(whole)delete whole.id;
-  chain=chain.then(()=>full?db.doc('klanten/'+id).set(whole):db.doc('klanten/'+id).update(patch)).then(()=>{if(!saveTimer)setSave('Alles opgeslagen')},e=>{setSave('Niet opgeslagen ('+(e&&e.code||'fout')+')');});
+  const io={keepalive:!!opts.beacon};
+  chain=chain.then(()=>full?db.doc('klanten/'+id).set(whole,io):db.doc('klanten/'+id).update(patch,io)).then(()=>{saveFailed=false;if(!saveTimer&&!Object.keys(pendingTop).length)setSave('Alles opgeslagen')},e=>{
+    // Opslaan mislukte: markeer de velden opnieuw als "vuil" zodat niets verloren gaat, en probeer straks opnieuw.
+    if(e&&e.code==='not_granted')return; // sessie weg → pagina gaat sowieso naar login
+    saveFailed=true;keys.forEach(k=>{if(!(k in pendingTop))pendingTop[k]=true});
+    setSave('Niet opgeslagen — nieuwe poging volgt',true);
+    if(!opts.beacon){clearTimeout(saveTimer);saveTimer=setTimeout(flushSave,5000)}
+  });
 }
 async function zetFase(f,datum,opts={}){
   if(!work)return;
@@ -2610,10 +2632,23 @@ document.addEventListener('input',e=>{const el=e.target;
 document.addEventListener('click',e=>{if(e.target.id==='stijl-reset'){cfg.stijl=JSON.parse(JSON.stringify(DEFAULTS.stijl));rerenderBeheer();saveCfg(true);toast('Standaard stijl hersteld')}
   if(e.target.id==='stijlLogoDel'){cfg.stijl.logoId='';saveCfg(true);rerenderBeheer();toast('Logo verwijderd')}});
 document.addEventListener('change',async e=>{const el=e.target;if(el.id==='stijlLogoFile'&&el.files&&el.files[0]){try{const r=await ctUpload(el.files[0]);cfg.stijl.logoId=r.id;saveCfg(true);rerenderBeheer();toast('Logo opgeslagen')}catch(err){toast(err.message||'Opladen mislukt')}}});
-function saveCfg(now){clearTimeout(cfgTimer);const st=$('#cfgstate');if(st)st.textContent='Opslaan…';
-  const run=()=>{cfgTimer=null;if(!db)return;const data=JSON.parse(JSON.stringify(cfg));
-    cfgChain=cfgChain.then(()=>db.doc('instellingen/algemeen').set(data)).then(()=>{const s2=$('#cfgstate');if(s2&&!cfgTimer)s2.textContent='Alles opgeslagen'},e=>{const s2=$('#cfgstate');if(s2)s2.textContent='Niet opgeslagen ('+(e&&e.code||'fout')+')'})};
-  if(now)run();else cfgTimer=setTimeout(run,700)}
+let cfgVuil=false, cfgFailed=false;
+function setCfgState(t,fout){const st=$('#cfgstate');if(st){st.textContent=t;st.classList.toggle('savestate-fout',!!fout)}}
+function saveCfg(now){clearTimeout(cfgTimer);cfgVuil=true;setCfgState('Opslaan…');
+  const run=opts=>{opts=opts||{};cfgTimer=null;if(!db)return;const data=JSON.parse(JSON.stringify(cfg));
+    cfgChain=cfgChain.then(()=>db.doc('instellingen/algemeen').set(data,{keepalive:!!opts.beacon})).then(()=>{cfgVuil=false;cfgFailed=false;if(!cfgTimer)setCfgState('Alles opgeslagen')},e=>{
+      if(e&&e.code==='not_granted')return;
+      cfgFailed=true;setCfgState('Niet opgeslagen — nieuwe poging volgt',true);
+      if(!opts.beacon){clearTimeout(cfgTimer);cfgTimer=setTimeout(run,5000)}
+    })};
+  if(now)run();else cfgTimer=setTimeout(run,700);
+  saveCfg._run=run;}
+// Niets mag verloren gaan wanneer je het tabblad sluit, de laptop in slaap valt of je wegnavigeert.
+function ietsOnbewaard(){return !!(saveTimer||(typeof pendingTop!=='undefined'&&Object.keys(pendingTop).length)||saveFailed||cfgTimer||cfgVuil||cfgFailed)}
+function bewaarOnmiddellijk(){try{if(saveTimer||(typeof pendingTop!=='undefined'&&Object.keys(pendingTop).length))flushSave({beacon:true})}catch(e){}try{if((cfgTimer||cfgVuil)&&saveCfg._run)saveCfg._run({beacon:true})}catch(e){}}
+window.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')bewaarOnmiddellijk()});
+window.addEventListener('pagehide',bewaarOnmiddellijk);
+window.addEventListener('beforeunload',e=>{if(!ietsOnbewaard())return;bewaarOnmiddellijk();if(saveFailed||cfgFailed){e.preventDefault();e.returnValue=''}});
 document.addEventListener('click',e=>{
   const vlt=e.target.closest('[data-vltab],[data-vladd],[data-vldel],[data-vlup],[data-vldown],[data-vloptadd],[data-vloptdel]');
   if(vlt){
@@ -2671,8 +2706,11 @@ function apiDb(){
   const notify=()=>subs.forEach(f=>setTimeout(f,0));
   // Revisie van de server overnemen na een eigen schrijfactie, zodat enkel wijzigingen van anderen een herlaad triggeren.
   const neemRev=(path,r)=>{if(!r||r.rev==null)return;if(store[path])store[path].rev=r.rev;if(typeof work!=='undefined'&&work&&('klanten/'+work.id)===path)work.rev=r.rev;const i=klanten.findIndex(k=>('klanten/'+k.id)===path);if(i>=0)klanten[i].rev=r.rev};
-  async function call(method,path,body){
-    const r=await fetch('/api/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});
+  async function call(method,path,body,opts){
+    opts=opts||{};
+    const init={method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'};
+    if(opts.keepalive)init.keepalive=true; // laat de schrijfactie afronden ook als de pagina sluit/slaapt
+    const r=await fetch('/api/'+path,init);
     if(r.status===401){showLogin();throw{code:'not_granted',message:'Niet aangemeld'}}
     if(!r.ok){let e={};try{e=await r.json()}catch(_){}throw{code:r.status===413?'quota_exceeded':'unavailable',message:e.error||r.statusText}}
     return r.json();
@@ -2680,8 +2718,8 @@ function apiDb(){
   async function load(){const d=await call('GET','data');store={};for(const [id,doc] of Object.entries(d.klanten||{}))store['klanten/'+id]=doc;for(const [id,doc] of Object.entries(d.instellingen||{}))store['instellingen/'+id]=doc;notify()}
   const doc=path=>({path,id:path.split('/').pop(),
     get:async()=>snapDoc(path),
-    set:async d=>{store[path]=JSON.parse(JSON.stringify(d));notify();pending++;try{const r=await call('PUT','doc/'+path,store[path]);neemRev(path,r);return r}finally{pending--}},
-    update:async d=>{if(!(path in store))throw{code:'invalid_argument',message:'bestaat niet'};store[path]=merge(store[path],d);notify();pending++;try{const r=await call('PATCH','doc/'+path,JSON.parse(JSON.stringify(d)));neemRev(path,r);return r}finally{pending--}},
+    set:async(d,o)=>{store[path]=JSON.parse(JSON.stringify(d));notify();pending++;try{const r=await call('PUT','doc/'+path,store[path],o);neemRev(path,r);return r}finally{pending--}},
+    update:async(d,o)=>{if(!(path in store))throw{code:'invalid_argument',message:'bestaat niet'};store[path]=merge(store[path],d);notify();pending++;try{const r=await call('PATCH','doc/'+path,JSON.parse(JSON.stringify(d)),o);neemRev(path,r);return r}finally{pending--}},
     delete:async()=>{delete store[path];notify();await call('DELETE','doc/'+path)},
     onSnapshot:(next)=>{const f=()=>next(snapDoc(path));subs.push(f);setTimeout(f,0);return()=>{const i=subs.indexOf(f);if(i>=0)subs.splice(i,1)}}});
   const collection=c=>({path:c,doc:id=>doc(c+'/'+(id||Math.random().toString(36).slice(2,12))),
