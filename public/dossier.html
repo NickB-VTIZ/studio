@@ -204,7 +204,7 @@ let me=null,kiezen=false,annuleren=false,byDay={},month=null,selDay=null,selSlot
 let owPins=[],owDraft=null,owForId=null,owSel=null,owView=null,owApprove=false,owActiveFile=null;
 const numEur=v=>{const n=parseFloat(String(v??'').replace(/\s|€/g,'').replace(',','.'));return Number.isFinite(n)?n:0};
 
-async function api(path,body){const r=await fetch('/api/dossier/'+encodeURIComponent(code)+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});let j={};try{j=await r.json()}catch(e){}if(!r.ok)throw Object.assign(new Error(j.error||'Er liep iets mis'),{status:r.status});return j}
+async function api(path,body,opts){opts=opts||{};const init={method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined};if(opts.keepalive)init.keepalive=true;const r=await fetch('/api/dossier/'+encodeURIComponent(code)+path,init);let j={};try{j=await r.json()}catch(e){}if(!r.ok)throw Object.assign(new Error(j.error||'Er liep iets mis'),{status:r.status});return j}
 async function init(){
   if(!code){$('#main').innerHTML='<p class="err">Deze link is onvolledig. Gebruik de link uit je e-mail.</p>';return}
   try{me=await api('')}catch(e){$('#main').innerHTML=`<p class="err">${esc(e.message)}</p>`;return}
@@ -512,7 +512,7 @@ function offerteKaart(o){
    ${acties}</div>`;
 }
 /* ---- vragenlijst ---- */
-let vlTimer=null,vlSaving=false;
+let vlTimer=null,vlSaving=false,vlDirty=false;
 function vlAntwoorden(){
   const ant={};const vragen=me.vragenlijst.vragen;
   for(const q of vragen){
@@ -527,14 +527,22 @@ function vlAntwoorden(){
 function vlProgress(){const vragen=me.vragenlijst.vragen.filter(q=>q.type!=='kop');const filled=vragen.filter(q=>{const a=vlAntwoorden()[q.id];if(Array.isArray(a))return a.length>0;return a&&String(a).trim().length>0}).length;return {filled,total:vragen.length,pct:vragen.length?Math.round(filled/vragen.length*100):0}}
 function isSection(q){return typeof q==='object'?q.type==='kop':String(q).startsWith('§')}
 function vlAutoSave(){
+  vlDirty=true;
   clearTimeout(vlTimer);
-  vlTimer=setTimeout(async()=>{
-    if(vlSaving||busy)return;vlSaving=true;
-    try{await api('/vragenlijst',{antwoorden:vlAntwoorden(),concept:true});
-      const ind=document.getElementById('vlSaved');if(ind){ind.classList.add('show');setTimeout(()=>ind.classList.remove('show'),2400)}}
-    catch(e){}finally{vlSaving=false}
-  },1500);
+  vlTimer=setTimeout(()=>doVlSave(),1500);
 }
+async function doVlSave(opts){opts=opts||{};
+  if(!document.getElementById('vform'))return; // alleen bewaren wanneer de vragenlijst echt open staat (anders zou je lege antwoorden kunnen wegschrijven)
+  if(vlSaving&&!opts.beacon)return;vlSaving=true;
+  try{await api('/vragenlijst',{antwoorden:vlAntwoorden(),concept:true},{keepalive:!!opts.beacon});vlDirty=false;
+    const ind=document.getElementById('vlSaved');if(ind){ind.classList.add('show');setTimeout(()=>ind.classList.remove('show'),2400)}}
+  catch(e){ if(!opts.beacon){clearTimeout(vlTimer);vlTimer=setTimeout(()=>doVlSave(),4000)} } // mislukt → straks automatisch opnieuw, antwoorden gaan niet verloren
+  finally{vlSaving=false}
+}
+// Bewaar wat de klant net typte wanneer ze het tabblad sluiten of de telefoon wegleggen.
+function vlFlushOnLeave(){if(vlDirty&&document.getElementById('vform'))doVlSave({beacon:true})}
+window.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')vlFlushOnLeave()});
+window.addEventListener('pagehide',vlFlushOnLeave);
 function vlUpdateProgress(){const p=vlProgress();const bar=document.querySelector('.vl-progress .bar i');const txt=document.getElementById('vlPct');if(bar)bar.style.width=p.pct+'%';if(txt)txt.textContent=p.filled+' van '+p.total+' ingevuld'}
 function renderVragenlijst(){
   const v=me.vragenlijst;const ant=v.antwoorden||{};const klaar=!!v.ingevuldOp;const concept=!!v.conceptOp&&!klaar;const m=msg.vragen;
@@ -702,7 +710,7 @@ document.addEventListener('submit',async e=>{
     if(!bericht.trim()){msg['of:'+id]={ok:false,t:'Laat even weten waarom, of wat er anders mag.'};render();return}
     busy=true;render();try{await api('/offerte/'+encodeURIComponent(id)+'/afwijzen',{bericht});ofOpen={};await herlaad();msg['of:'+id]={ok:true,t:'Bedankt voor jullie feedback — ik bekijk het en kom met een aangepast voorstel.'}}catch(err){msg['of:'+id]={ok:false,t:err.message}}finally{busy=false}render();return}
   if(f.id==='vform'){e.preventDefault();if(busy)return;
-    const antw=vlAntwoorden();busy=true;render();try{await api('/vragenlijst',{antwoorden:antw,concept:false});await herlaad();msg.vragen={ok:true,t:'Bedankt! Jullie antwoorden zijn definitief doorgestuurd. Ik ga ermee aan de slag.'}}catch(err){msg.vragen={ok:false,t:err.message}}finally{busy=false}render();const el=$('#vragenlijst');if(el)el.scrollIntoView({behavior:'smooth',block:'start'});return}
+    const antw=vlAntwoorden();busy=true;render();try{clearTimeout(vlTimer);await api('/vragenlijst',{antwoorden:antw,concept:false});vlDirty=false;await herlaad();msg.vragen={ok:true,t:'Bedankt! Jullie antwoorden zijn definitief doorgestuurd. Ik ga ermee aan de slag.'}}catch(err){msg.vragen={ok:false,t:err.message}}finally{busy=false}render();const el=$('#vragenlijst');if(el)el.scrollIntoView({behavior:'smooth',block:'start'});return}
   if(f.id==='cform'){e.preventDefault();if(busy)return;
     const fout=t=>{const el=$('#cmsg');if(el)el.innerHTML=`<p class="err">${esc(t)}</p>`};
     const onders=[];
@@ -719,7 +727,7 @@ init();
 document.addEventListener('click',async e=>{
   if(e.target.id==='vlConcept'&&!busy){
     e.preventDefault();clearTimeout(vlTimer);const antw=vlAntwoorden();busy=true;render();
-    try{await api('/vragenlijst',{antwoorden:antw,concept:true});await herlaad();msg.vragen={ok:true,t:'Jullie concept is bewaard. Je kan later terugkomen en verder aanvullen.'}}
+    try{await api('/vragenlijst',{antwoorden:antw,concept:true});vlDirty=false;await herlaad();msg.vragen={ok:true,t:'Jullie concept is bewaard. Je kan later terugkomen en verder aanvullen.'}}
     catch(err){msg.vragen={ok:false,t:err.message}}finally{busy=false}render();
     const el=$('#vragenlijst');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
 });
