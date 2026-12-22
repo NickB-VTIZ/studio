@@ -401,9 +401,11 @@ function mergeKlantSchrijf(oud, body, patch) {
   return uit;
 }
 function logboek(doc, tekst, soort) { const ts = new Date().toISOString(); doc.logboek = (doc.logboek || []).concat([{ d: vandaagBE(), t: tekst, s: soort || 'afspraak', ts }]); doc.bijgewerkt = ts; }
-function meldAdmin(req, onderwerp, basisExtra, soort) { // korte melding naar Liesbeth (sjabloon dossierMelding)
+function meldAdmin(req, onderwerp, basisExtra, soort, templKey) { // korte melding naar Liesbeth; templKey kiest het (bewerkbare) sjabloon, standaard dossierMelding
   if (!mailActief()) return; const admin = adminAdres(); if (!admin) return;
-  const mm = bouwMail(sjablonen().dossierMelding, Object.assign({ onderwerp, app: publicBase(req) + '/app', afzender: instellingen().afzender || 'justPIXIT' }, basisExtra), {});
+  const sj = sjablonen();
+  const templ = (templKey && sj[templKey]) ? sj[templKey] : sj.dossierMelding;
+  const mm = bouwMail(templ, Object.assign({ onderwerp, app: publicBase(req) + '/app', afzender: instellingen().afzender || 'justPIXIT' }, basisExtra), {});
   verstuurMail({ to: admin, replyTo: basisExtra.email && basisExtra.email !== '-' ? basisExtra.email : undefined, subject: onderwerp, text: mm.text, html: mm.html }, { soort });
 }
 
@@ -424,7 +426,7 @@ async function annuleerAfspraak(id, door, req, reden = '') {
   if (mailActief()) {
     const sjab = sjablonen(); const basis = mailBasis(doc, req, { wanneer: fmtWanneer(was), reden: reden || '-', door: door === 'klant' ? 'de klant' : 'jou' });
     if (doc.email) { const k = bouwMail(sjab.annulatieKlant, basis, { boeklink: { url: publicBase(req) + '/afspraak', label: 'Plan een nieuw moment' } }, ['boeklink']); verstuurMail({ to: doc.email, subject: `Afspraak geannuleerd: ${boekingConfig().titel} op ${fmtWanneer(was)}`, text: k.text, html: k.html }, { soort: 'afspraak geannuleerd (klant)' }); gemaild = true; }
-    if (door === 'klant') meldAdmin(req, `Afspraak geannuleerd: ${doc.naam} – ${fmtWanneer(was)}`, Object.assign(basis, { bericht: `De klant annuleerde het gesprek van ${fmtWanneer(was)}.` + (reden ? `\nReden: ${reden}` : '') }), 'afspraak geannuleerd (melding)');
+    if (door === 'klant') meldAdmin(req, `Afspraak geannuleerd: ${doc.naam} – ${fmtWanneer(was)}`, Object.assign(basis, { wanneer: fmtWanneer(was), reden: reden ? 'Reden: ' + reden : '' }), 'afspraak geannuleerd (melding)', 'meldAfspraakGeannuleerd');
   }
   return { ok: true, problemen, gemaild };
 }
@@ -889,7 +891,7 @@ async function api(req, res, url) {
       k.vragenlijst = { type: k.type || '', antwoorden: ant, ingevuldOp: vandaagBE(), conceptOp: prev.conceptOp || '', ts: new Date().toISOString() };
       logboek(k, alDefinitief ? 'Klant werkte de vragenlijst bij via het dossier' : 'Vragenlijst definitief ingevuld door de klant via het dossier', 'vragenlijst');
       store.set('klanten', kid, k);
-      if (!alDefinitief) meldAdmin(req, `Vragenlijst ontvangen: ${k.naam}`, mailBasis(k, req, { bericht: `De klant vulde de vragenlijst (${k.type || 'algemeen'}) definitief in. Bekijk ze in de fiche onder Vragenlijst.` }), 'vragenlijst ontvangen');
+      if (!alDefinitief) meldAdmin(req, `Vragenlijst ontvangen: ${k.naam}`, mailBasis(k, req, { type: k.type || 'algemeen' }), 'vragenlijst ontvangen', 'meldVragenlijst');
       return json(res, 200, { ok: true, concept: false });
     }
     // Vragenlijst file upload endpoint
@@ -929,7 +931,7 @@ async function api(req, res, url) {
       k.contract = c;
       logboek(k, `Contract getekend door ${naamLijst || 'de klant'} via het dossier`, 'contract');
       store.set('klanten', kid, k);
-      meldAdmin(req, `Contract getekend: ${k.naam}`, mailBasis(k, req, { bericht: `${naamLijst || 'De klant'} tekende het contract op ${op.slice(0, 16).replace('T', ' ')} (IP ${clientIp(req)}). Je vindt het ondertekende contract in de fiche onder Contract.` }), 'contract getekend');
+      meldAdmin(req, `Contract getekend: ${k.naam}`, mailBasis(k, req, { wie: naamLijst || 'De klant', wanneer: op.slice(0, 16).replace('T', ' '), ip: clientIp(req) }), 'contract getekend', 'meldContractGetekend');
       return json(res, 200, { ok: true });
     }
     const ogMatch = sub.match(/^ontwerp\/([A-Za-z0-9_-]{1,40})\/goedkeuren$/);
@@ -944,7 +946,7 @@ async function api(req, res, url) {
       ontwerp.goedgekeurd = { op: new Date().toISOString(), naam, ip: clientIp(req) };
       logboek(k, `Klant keurde het ontwerp "${ontwerp.naam || 'Ontwerp'}" (versie ${ontwerp.versie || '?'}) definitief goed — ${naam}`, 'ontwerp');
       store.set('klanten', kid, k);
-      meldAdmin(req, `Ontwerp goedgekeurd: ${k.naam}`, mailBasis(k, req, { bericht: `${naam} keurde het ontwerp "${ontwerp.naam || 'Ontwerp'}" (versie ${ontwerp.versie || '?'}) definitief goed op ${new Date().toISOString().slice(0, 16).replace('T', ' ')}. Dit geldt als akkoord; er mogen geen aanpassingen meer gebeuren.` }), 'ontwerp goedgekeurd');
+      meldAdmin(req, `Ontwerp goedgekeurd: ${k.naam}`, mailBasis(k, req, { wie: naam, ontwerp: ontwerp.naam || 'Ontwerp', versie: ontwerp.versie || '?', wanneer: new Date().toISOString().slice(0, 16).replace('T', ' ') }), 'ontwerp goedgekeurd', 'meldOntwerpGoedgekeurd');
       return json(res, 200, { ok: true });
     }
     const ocMatch = sub.match(/^ontwerp\/([A-Za-z0-9_-]{1,40})\/comments$/);
@@ -965,7 +967,7 @@ async function api(req, res, url) {
       ontwerp.ingediendOp = new Date().toISOString();
       logboek(k, `Klant diende ${comments.length} opmerking${comments.length === 1 ? '' : 'en'} in op het ontwerp "${ontwerp.naam || 'Ontwerp'}"`, 'ontwerp');
       store.set('klanten', kid, k);
-      meldAdmin(req, `Reactie op ontwerp: ${k.naam}`, mailBasis(k, req, { bericht: `De klant plaatste ${comments.length} opmerking${comments.length === 1 ? '' : 'en'} op het ontwerp "${ontwerp.naam || 'Ontwerp'}". Bekijk ze in de fiche onder Ontwerp.` }), 'reactie op ontwerp');
+      meldAdmin(req, `Reactie op ontwerp: ${k.naam}`, mailBasis(k, req, { aantal: comments.length, meervoud: comments.length === 1 ? '' : 'en', ontwerp: ontwerp.naam || 'Ontwerp' }), 'reactie op ontwerp', 'meldReactieOntwerp');
       return json(res, 200, { ok: true, aantal: comments.length });
     }
     if (sub === 'moodboard/upload' && m === 'POST') {
@@ -982,7 +984,7 @@ async function api(req, res, url) {
       k.moodboard = (k.moodboard || []).concat([{ id: fid, naam, type, bron: 'klant', d: vandaagBE() }]);
       logboek(k, `Klant voegde inspiratie toe aan het moodboard: ${naam}`, 'moodboard');
       store.set('klanten', kid, k);
-      meldAdmin(req, `Moodboard-inspiratie: ${k.naam}`, mailBasis(k, req, { bericht: `De klant voegde "${naam}" toe aan het moodboard. Bekijk het in de fiche onder Moodboard.` }), 'moodboard-inspiratie');
+      meldAdmin(req, `Moodboard-inspiratie: ${k.naam}`, mailBasis(k, req, { item: naam }), 'moodboard-inspiratie', 'meldMoodboard');
       return json(res, 200, { ok: true, id: fid, naam, type, url: `/api/dossier/${wzMatch[1]}/bestand/${fid}` });
     }
     const mbm = sub.match(/^moodboard\/([a-f0-9]{32})$/);
@@ -1516,7 +1518,7 @@ async function api(req, res, url) {
     const template = String(b.template || '').trim();
     if (template && template !== 'afzender' && sjablonen()[template]) {
       const sampleUrl = publicBase(req) + '/dossier?c=voorbeeld';
-      const vals = { voornaam: 'Voornaam', naam: 'Naam Klant', afzender: alg.afzender || 'justPIXIT', offerte: 'Trouwuitnodiging', totaal: euro(250), geldigTot: '31/12/2026', bericht: '(hier komt jouw persoonlijke bericht)', wanneer: 'maandag 1 december om 19:00', vorig: 'maandag 24 november om 19:00', duur: (boekingConfig().duur || 60), locatie: 'Online via videocall', bevestiging: boekingConfig().bevestiging || '', reden: '', door: 'de klant', onderwerp: 'Voorbeeldmelding', email: 'klant@voorbeeld.be', telefoon: '0470 00 00 00', type: 'Huwelijk', datumEvent: '20/06/2026', app: publicBase(req) + '/app', reactie: 'Goedgekeurd', heeftFactuur: 'ja', heeftContract: 'ja' };
+      const vals = { voornaam: 'Voornaam', naam: 'Naam Klant', afzender: alg.afzender || 'justPIXIT', offerte: 'Trouwuitnodiging', totaal: euro(250), geldigTot: '31/12/2026', bericht: '(hier komt jouw persoonlijke bericht)', wanneer: 'maandag 1 december om 19:00', vorig: 'maandag 24 november om 19:00', duur: (boekingConfig().duur || 60), locatie: 'Online via videocall', bevestiging: boekingConfig().bevestiging || '', reden: '', door: 'de klant', onderwerp: 'Voorbeeldmelding', email: 'klant@voorbeeld.be', telefoon: '0470 00 00 00', type: 'Huwelijk', datumEvent: '20/06/2026', app: publicBase(req) + '/app', reactie: 'Goedgekeurd', heeftFactuur: 'ja', heeftContract: 'ja', aantal: 3, meervoud: 'en', ontwerp: 'Trouwuitnodiging', versie: 2, wie: 'Naam Klant', ip: '0.0.0.0', item: 'inspiratiefoto.jpg' };
       const knoppen = { dossierlink: { url: sampleUrl, label: 'Open mijn dossier' }, wijziglink: { url: sampleUrl, label: 'Afspraak verplaatsen' }, loginlink: { url: sampleUrl, label: 'Wachtwoord instellen' }, boeklink: { url: publicBase(req) + '/afspraak', label: 'Een moment kiezen' }, videolink: { url: 'https://example.com/meeting', label: 'Deelnemen aan videocall' }, portaallink: { url: publicBase(req) + '/mijn', label: 'Mijn pagina' } };
       const mm = bouwMail(sjablonen()[template], vals, knoppen, Object.keys(knoppen));
       const r2 = await verstuurMail({ to: naar, subject: '[Testmail] justPIXIT — ' + template, text: mm.text, html: mm.html }, { soort: 'test: ' + template });
